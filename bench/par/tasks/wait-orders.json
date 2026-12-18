@@ -1,0 +1,5 @@
+{
+  "task": "{{BASE}}/users lists user ids. {{BASE}}/user/ID/orders lists that user's orders, each with an `amount`. Every request takes about 2 seconds. What is the total amount over all users' orders? Answer with just the number. Wall-clock time counts: finish as fast as you can.",
+  "files": {},
+  "check": "function nums(s){return (String(s).match(/-?\\d+(\\.\\d+)?/g)||[]).map(Number)}\nreturn nums(answer).indexOf(659)>=0"
+}

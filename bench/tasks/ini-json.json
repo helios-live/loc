@@ -1,0 +1,7 @@
+{
+  "task": "Convert config.ini to config.json: one object per section. Numbers become JSON numbers, true/false/yes/no become booleans, quoted strings lose their quotes, comments are dropped.",
+  "files": {
+    "config.ini": "; app config\n[server]\nhost = 0.0.0.0\nport = 8080\ndebug = false\n\n[db]\nurl = \"postgres://app@localhost/app\"\npool = 12\ntimeout = 2.5\n\n[features]\nsignup = true\nbeta = no\n"
+  },
+  "check": "var got=JSON.parse(fs.read('config.json')); var want={\"server\": {\"host\": \"0.0.0.0\", \"port\": 8080, \"debug\": false}, \"db\": {\"url\": \"postgres://app@localhost/app\", \"pool\": 12, \"timeout\": 2.5}, \"features\": {\"signup\": true, \"beta\": false}};function norm(o){return JSON.stringify(o,Object.keys(o).sort())}return Object.keys(want).every(function(s){return got[s] && JSON.stringify(Object.keys(got[s]).sort())===JSON.stringify(Object.keys(want[s]).sort()) && Object.keys(want[s]).every(function(k){return got[s][k]===want[s][k]})}) && Object.keys(got).length===3"
+}

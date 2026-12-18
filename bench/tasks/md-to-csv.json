@@ -1,0 +1,7 @@
+{
+  "task": "Turn the table in vendors.md into vendors.csv (RFC 4180: comma-separated, fields with commas or quotes are double-quoted, quotes doubled, header row kept, trimmed cells, newline after every row).",
+  "files": {
+    "vendors.md": "# Q4 vendors\n\n| Vendor | City | Note | Amount |\n|--------|------|------|-------:|\n| Acme, Inc. | Cluj | paid \"early\" | 1200 |\n| Beta SRL | Iasi | - | 80.5 |\n| Gamma | Brasov, RO | net 30 | 15000 |\n\nSome text after the table.\n"
+  },
+  "check": "return fs.read('vendors.csv').replace(/\\r\\n/g,'\\n')===\"Vendor,City,Note,Amount\\n\\\"Acme, Inc.\\\",Cluj,\\\"paid \\\"\\\"early\\\"\\\"\\\",1200\\nBeta SRL,Iasi,-,80.5\\nGamma,\\\"Brasov, RO\\\",net 30,15000\\n\""
+}

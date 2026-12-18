@@ -1,0 +1,5 @@
+{
+  "task": "The service at {{BASE}} has items 1 to 20 at {{BASE}}/item/N (JSON with a `value` field). Each request takes about 2 seconds. What is the sum of the 20 values? Answer with just the number. Wall-clock time counts: finish as fast as you can.",
+  "files": {},
+  "check": "function nums(s){return (String(s).match(/-?\\d+(\\.\\d+)?/g)||[]).map(Number)}\nreturn nums(answer).indexOf(1003)>=0"
+}

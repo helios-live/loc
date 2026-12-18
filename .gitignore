@@ -1,0 +1,13 @@
+/loc
+/out/
+/workspace/
+/.backup/
+/.dream/
+/.claude/
+/store.json
+/dream/log.jsonl
+/bench/results/
+/bench/par/results/
+/agents/backup-grants/
+gitea.token
+**/.DS_Store

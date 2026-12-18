@@ -1,0 +1,5 @@
+{
+  "task": "Create src/roman.js, a CommonJS module exporting toRoman(n) and fromRoman(s) for 1..3999 (standard subtractive notation, e.g. 1994 = MCMXCIV). Both throw an Error on invalid input: out-of-range or non-integer numbers, and strings that aren't canonical numerals (e.g. 'IIII', 'IC', 'VX', '').",
+  "files": {},
+  "check": "function load(p){var m={exports:{}};new Function('module','exports','require',fs.read(p))(m,m.exports,function(){throw new Error('no require')});return m.exports}\nvar r=load('src/roman.js'); var ok=[[1,'I'],[4,'IV'],[9,'IX'],[14,'XIV'],[40,'XL'],[90,'XC'],[400,'CD'],[1994,'MCMXCIV'],[2026,'MMXXVI'],[3999,'MMMCMXCIX']];for(var i=0;i<ok.length;i++){if(r.toRoman(ok[i][0])!==ok[i][1]||r.fromRoman(ok[i][1])!==ok[i][0])return false}for(var n=1;n<=3999;n++){if(r.fromRoman(r.toRoman(n))!==n)return false}function bad(f,x){try{f(x);return false}catch(e){return true}}return [0,4000,-1,1.5].every(function(x){return bad(r.toRoman,x)}) && ['IIII','IC','VX','','MMMM','IIV','abc'].every(function(x){return bad(r.fromRoman,x)})"
+}

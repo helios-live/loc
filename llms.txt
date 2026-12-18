@@ -1,0 +1,171 @@
+# life of code
+
+> Claude Code, run headless on the Claude subscription, "lives" inside a
+> long-running V8 JavaScript context hosted by a Go program. Claude's replies
+> are pure JavaScript; Go executes each one in the same persistent context and
+> feeds the outcome back as Claude's next turn. Code is Claude's only way of
+> acting on the world.
+
+## Goal
+
+- Let Claude think and act by writing code, not prose or tool calls: every
+  reply is a script, every result is the next prompt.
+- Keep one living JS context across turns and tasks, so Claude builds up
+  state (variables, functions, helpers) as it works.
+- Run on the user's Claude subscription: drive the `claude` CLI headless, never
+  the API with a key, and never reuse Claude Code's login token elsewhere.
+- Go decides exactly what the JS can touch: plain V8 has no I/O, so every
+  capability is a Go function exposed as a JS global.
+
+## How it works
+
+1. Go starts ONE long-lived `claude -p --input-format stream-json
+   --output-format stream-json` process with `--tools ""` (no built-in tools),
+   `--setting-sources ""`, `--strict-mcp-config`, and a system prompt that
+   says "reply with JavaScript only" and documents the globals.
+2. The user gives a task; Go sends it as a user turn.
+3. Claude's final text for the turn is run in the V8 context
+   (`github.com/tommie/v8go`).
+4. Go replies with `LOG:` (console output), `RESULT:` (last expression as JSON)
+   or `ERROR:` (stack trace). Repeat.
+5. Claude calls `done(answer)` to finish; the answer goes to the user.
+
+## JS capabilities (globals)
+
+- `console.log`, `done(answer)`
+- `fs.read/write/list`: confined to a workspace folder (no `..` or symlink escape)
+- `fs.read(path, {from, to, numbers})` ranged reads, `fs.edit(path, old, new, {all})` exact-text edits, `fs.grep(pattern, dir, {glob, ignoreCase, max})`; `.go` files are gofmt'ed on write/edit (fstools.go)
+- `exec` refuses shell file reading/editing (cat/sed/grep/awk/tee, `gofmt -w`, `> file`) with a hint at the fs.* call; pipes filtering command output are fine. `exec.request(why)` asks the human to allow it ("always" persists in `.dream/grants.json` as `shell:file-tools`) (shellguard.go)
+- `fetch(url, opts)`: async like the web's (Promise; many requests in flight at once, max 32), response has `status, ok, headers, body, json(), text()`; `fetchSync(url, opts)` blocks and returns `{status, headers, body}`. The script's event loop waits for pending async work, bounded by each call's own timeout (fetch 30s, git 5m, gitea 60s), not by `-wait` (timers only); no top-level await
+- `store.get/set/delete/keys`: JSON on disk, survives restarts
+- `sleep(ms)`, `setTimeout`/`clearTimeout`: the script's event loop waits
+- `ask(question)`: asks the human at the terminal
+- `later(question, why?)`: saves a question for the human instead of interrupting
+- `term.write(text)`: streams to the terminal immediately (console.log is buffered and returned to Claude); `term.scroll()`: pushes the screen into scrollback, blank screen, history kept; `term.size()`: `{cols, rows}`
+
+With `-git` or in serve mode also:
+- `git(dir, ...args)`: async (Promise), many at once across repos, one at a time per folder; `gitSync` blocks. The git binary in a workspace folder, no shell; hooks,
+  config, `-c`/`-C`, submodules and ext:: refused; fs.write can't touch `.git`
+- `gitea(method, path, body?)`: async (Promise), `giteaSync` blocks. Gitea REST API with `LOC_GITEA_TOKEN`
+
+Deliberately absent for now: shell access, and calls into the user's own systems
+(databases, ghost apps).
+
+## Safety rails
+
+- 60s JS-time limit per script via a watchdog plus `TerminateExecution`; time spent
+  in Go host calls doesn't count; the isolate stays usable afterwards.
+- Timers capped at 1 minute of waiting per script; promises returned as the last
+  expression are awaited.
+- Host functions throw real JS `Error`s.
+
+## Serve mode (metatron backend)
+
+Started the way metatron starts claude (`--input-format stream-json`), loc
+becomes the agent's model process: chat message → task, script → `js`
+tool_use/tool_result progress events, done() → assistant text + `result`.
+The inner claude persists its session, and that id is what metatron resumes.
+Interrupt control requests stop the task between steps. ask() throws in chat
+(finish with done(question) instead). See [serve.go](serve.go).
+
+## Dream state (sleep)
+
+`./loc -sleep` replays past work with one candidate change at a time and
+keeps it only if it scores better. Only text and JS change; the Go harness
+is never rewritten.
+
+- Every task is journaled to `<root>/.dream/journal/` (scripts, results,
+  turns, errors, estimated cost, tokens), and a cost line is printed after it.
+- Two layers, each `lessons.md` (appended to the system prompt) +
+  `prelude.js` (run in every fresh context) + `tests/*.json` + `history/` +
+  `log.jsonl`:
+  - harness: `dream/` next to the binary, applies to every project
+  - project: `<root>/.dream/`, this workspace only; task code can't see it
+- A dreamer (separate claude process) reads journals, both layers and past
+  experiments, picks the scope and rewrites that layer. It only gets journals
+  newer than `<root>/.dream/slept` (the last full sleep); none new → no sleep.
+  `-sleep -force` / `/sleep force` include processed ones. Replay tests still
+  draw on all recent journals.
+- Scoring: each test runs in a sandbox copy with a fresh engine and claude.
+  Project change → project tests; harness change → harness tests + project
+  tests. Kept only if nothing that passed breaks and it passes more, or
+  needs clearly fewer turns or less cost. Kept changes snapshot to
+  `history/`; `-undo harness|project` reverts the last one.
+- Test runs are quiet, but `evaluate` prints a progress line per run start
+  and end, plus a one-minute heartbeat (`progress` in dream.go).
+- The REPL sleeps by itself after `-idle` (10m) only if tasks ran since the
+  last full sleep (`<root>/.dream/slept`); input wakes it. `/sleep` in the
+  REPL dreams on demand (new work only; `/sleep force` for all).
+- Sleep never needs the human: in dream runs ask() doesn't print or wait, it
+  saves the question and throws; term output is discarded.
+- Questions for later (`<root>/.dream/questions.json`): from later(), from
+  ask() in dream runs, and one optional question per dreamer proposal.
+  Deduped, at most 3 waiting. The REPL shows one, as a single line that
+  doesn't wait, at most every `-askevery` (4h); unanswered after 3 shows →
+  dropped. `/a <answer>` or `/skip`. Answers go to the next dream, which
+  folds lasting ones into lessons.
+- Tests: hand-written `{task, files?, check?, fresh?, steps?}` (`check` is a
+  JS function body getting `answer`), plus recent finished journal tasks
+  that never used ask() (pass = done() called).
+
+## Tool mode (-tool)
+
+Instead of "every reply is a script", the model gets ONE real tool: `js`
+(code runs in the same persistent V8 context) or, with `-bash`, `bash`.
+Its plain text is only talk; a reply with no tool call is the final answer
+(done() not needed). Why: with no tools, the model sometimes writes fake
+tool-call markup and imagines the output, or loops on fake calls until it
+hits the output limit (seen in the bench). With a real tool it stops and
+waits after each call. The tool is served by a tiny MCP server over HTTP
+inside loc ([toolmode.go](toolmode.go)); claude gets it via `--mcp-config`
++ `--allowedTools`, built-in tools stay off. Not wired into serve mode or
+the dream tests yet.
+
+finish(answer) (js) / `finish <answer>` (bash) ends the task from inside
+the script that computes it, so a task can take ONE model turn: loc
+returns the answer at once and abandons claude's turn (killed on exit;
+in the REPL the next task waits for it). The prompt pushes for one
+defensive script ending in finish. Since claude's result (with its cost)
+never arrives, such a task's usage comes from the stream
+(`--include-partial-messages`) and its cost is estimated at Opus prices.
+
+## Bench
+
+`./loc -bench bench` compares arms (cc, loc, bash, loc-tool, bash-tool) on the same tasks and model: plain
+Claude Code (`claude -p`, default tools), loc, and a bash twin of loc
+(`-bash`: every reply is a bash script, fresh shell per script, `finish
+"answer"` ends). Fresh sandbox per run, graded by each task's JS check in a
+fresh V8 context; report in `bench/results/`. Tasks come from `bench/gen.py`.
+
+## Code map
+
+- [main.go](main.go): flags, REPL, `-eval`, `-sleep`, `-undo`
+- [task.go](task.go): task loop, journal records, layers, prompt + prelude assembly
+- [dream.go](dream.go): tests, sandboxed evaluation, dreamer, promotion, undo
+- [claude.go](claude.go): system prompt, headless Claude process, stream-json I/O
+- [engine.go](engine.go): isolate/context, core globals, watchdog, event loop
+- [host.go](host.go): fs sandbox, fetch, store, sleep, ask
+- [serve.go](serve.go): metatron backend (claude-CLI stream-json stand-in)
+- [vcs.go](vcs.go): `git()` and `gitea()` globals and their guards
+- [bash.go](bash.go): the bash arm (`-bash`)
+- [toolmode.go](toolmode.go): `-tool`: in-process MCP tool server and its task loop
+- [bench.go](bench.go): `-bench` runner, checks, HTML report
+- [bench/gen.py](bench/gen.py): writes the bench task suite
+- [bench/gen_par.py](bench/gen_par.py): writes the parallel-work suite (`bench/par`), served by `benchServer` in bench.go
+- [term.go](term.go): `term.write/scroll/size` (live terminal output)
+- [ui.go](ui.go): colored terminal output for steps, js, log, result, answer
+- [readme.md](readme.md): build/run instructions and gotchas
+
+## Build gotchas
+
+- Build with `make`: v8go needs `CGO_CXXFLAGS=-nostdinc++`, and this machine's
+  `GOPROXY=direct` hangs cloning v8go, so the Makefile uses the module proxy.
+- `claude --bare` is unusable here: it forces API-key auth.
+
+## Possible next steps
+
+- Expose domain functions (ghost app APIs, DB queries) as globals.
+- Deploy the serve mode as a hosted metatron instance (linux build of loc,
+  Gitea token, ssh key for pushes).
+- Snapshot or replay the context so state survives restarts beyond `store`.
+- Decide how far to trust a shell, if ever.

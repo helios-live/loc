@@ -1,0 +1,7 @@
+{
+  "task": "data/sales.csv has a header row. Sum the amount column and answer with just the number.",
+  "files": {
+    "data/sales.csv": "id,region,amount\n1,north,12.5\n2,south,7\n3,north,30.25\n4,east,-4\n"
+  },
+  "check": "return Number(String(answer).replace(/[^0-9.\\-]/g, '')) === 45.75"
+}

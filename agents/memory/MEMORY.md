@@ -1,0 +1,1 @@
+- [loc as metatron backend](loc-as-metatron-backend.md) — decided deploy shape; no Matrix
